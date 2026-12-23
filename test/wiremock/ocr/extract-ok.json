@@ -1,0 +1,33 @@
+{
+  "name": "OCR extract supplier invoice",
+  "priority": 5,
+  "request": {
+    "method": "POST",
+    "urlPath": "/ocr/extract"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "jsonBody": {
+      "supplier": {
+        "name": "Proveedor Dev SL",
+        "tax_id": "B00000000"
+      },
+      "invoice_number": "F-2026-001",
+      "issue_date": "2026-11-20",
+      "total_cents": 12100,
+      "lines": [
+        {
+          "description": "Pulpo",
+          "quantity": 2,
+          "unit_price_cents": 5000
+        }
+      ]
+    }
+  },
+  "metadata": {
+    "note": "Placeholder shape: replace from the partner documentation when the adapter task starts"
+  }
+}

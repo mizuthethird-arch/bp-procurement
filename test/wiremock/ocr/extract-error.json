@@ -1,0 +1,25 @@
+{
+  "name": "OCR unreadable document",
+  "priority": 1,
+  "request": {
+    "method": "POST",
+    "urlPath": "/ocr/extract",
+    "bodyPatterns": [
+      {
+        "contains": "error-case"
+      }
+    ]
+  },
+  "response": {
+    "status": 422,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "jsonBody": {
+      "error": "unreadable_document"
+    }
+  },
+  "metadata": {
+    "note": "Placeholder shape: replace from the partner documentation when the adapter task starts"
+  }
+}
