@@ -10,6 +10,7 @@ import {
   type InvoiceType,
 } from '../domain/invoice-file.js';
 import { notFound, Refusal } from '../domain/refusal.js';
+import { orderExists } from '../infrastructure/purchase-orders.repository.js';
 import { savePrice } from '../infrastructure/costs.repository.js';
 import type { InventoryClient, StockItem } from '../infrastructure/platform-clients.js';
 import {
@@ -22,7 +23,7 @@ import {
   type Invoice,
   type InvoiceLineRow,
 } from '../infrastructure/supplier-invoices.repository.js';
-import type { CleanPhoto, FileStorage, Ocr, ReadInvoice } from '../ports/invoice-files.js';
+import type { CleanPhoto, FileStorage, InvoiceConfidence, Ocr, ReadInvoice } from '../ports/invoice-files.js';
 import { audit, type Actor } from './actor.js';
 
 const ABANDONED_MS = 24 * 60 * 60 * 1000;
@@ -32,6 +33,7 @@ export interface ConfirmedInvoice {
   invoice_number: string;
   issue_date: string;
   total_cents: number;
+  purchase_order_id: string | null;
   lines: {
     description: string;
     stock_item_id: string | null;
@@ -53,6 +55,13 @@ export interface SupplierInvoicesDeps {
   now: () => Date;
 }
 
+const NOT_KNOWN: InvoiceConfidence = {
+  supplier_name: null,
+  invoice_number: null,
+  issue_date: null,
+  total_cents: null,
+};
+
 const viewOf = (invoice: Invoice, fileUrl: string | null) => ({
   id: invoice.id,
   status: invoice.status,
@@ -61,6 +70,10 @@ const viewOf = (invoice: Invoice, fileUrl: string | null) => ({
   invoice_number: invoice.invoice_number,
   issue_date: invoice.issue_date,
   total_cents: invoice.total_cents,
+  confidence: invoice.confidence ?? NOT_KNOWN,
+  purchase_order_id: invoice.purchase_order_id,
+  file_name: invoice.file_name,
+  content_type: invoice.content_type,
   file_url: fileUrl,
   created_by_name: invoice.created_by_name,
   created_at: invoice.created_at.toISOString(),
@@ -72,23 +85,22 @@ const viewOf = (invoice: Invoice, fileUrl: string | null) => ({
     quantity_milli: line.quantity_milli,
     unit_price_cents: line.unit_price_cents,
     pack_quantity_milli: line.pack_quantity_milli,
+    confidence: line.confidence,
   })),
 });
 
 export type InvoiceView = ReturnType<typeof viewOf>;
 
-const alreadyConfirmed = () => new Refusal(409, 'already_confirmed', 'This invoice was already confirmed');
+/** The invoice, when it is still a draft. */
+function openDraft(invoice: Invoice | null): Invoice {
+  if (!invoice) throw notFound();
+  if (invoice.status === 'draft') return invoice;
+  throw new Refusal(409, `already_${invoice.status}`, `This invoice was already ${invoice.status}`);
+}
 
 /** Supplier invoices: a photo or a PDF that the OCR turns into a draft for the owner to confirm. */
 export function createSupplierInvoicesService(deps: SupplierInvoicesDeps) {
   const { pool, storage, now } = deps;
-
-  async function open(venueId: string, id: string): Promise<Invoice> {
-    const invoice = await findInvoice(pool, venueId, id);
-    if (!invoice) throw notFound();
-    if (invoice.status === 'confirmed') throw alreadyConfirmed();
-    return invoice;
-  }
 
   const withFile = async (invoice: Invoice): Promise<InvoiceView> =>
     viewOf(
@@ -138,7 +150,7 @@ export function createSupplierInvoicesService(deps: SupplierInvoicesDeps) {
       return withFile(invoice);
     },
 
-    async requestUpload(actor: Actor, type: InvoiceType, bytes: number) {
+    async requestUpload(actor: Actor, type: InvoiceType, bytes: number, fileName: string | null) {
       const at = now();
       const abandoned = await deleteAbandoned(pool, new Date(at.getTime() - ABANDONED_MS));
       await storage.remove(abandoned.map(uploadKey));
@@ -148,10 +160,13 @@ export function createSupplierInvoicesService(deps: SupplierInvoicesDeps) {
         status: 'draft',
         ocr: 'pending',
         content_type: type,
+        file_name: fileName,
         supplier_name: null,
         invoice_number: null,
         issue_date: null,
         total_cents: null,
+        confidence: null,
+        purchase_order_id: null,
         created_by_name: actor.name,
         created_at: at,
         confirmed_at: null,
@@ -165,11 +180,10 @@ export function createSupplierInvoicesService(deps: SupplierInvoicesDeps) {
 
     /** Reads the file into a draft. When the OCR fails the draft is empty and is typed by hand. */
     async read(venueId: string, id: string): Promise<InvoiceView> {
-      const file = await checkedFile(await open(venueId, id));
+      const file = await checkedFile(openDraft(await findInvoice(pool, venueId, id)));
       const data = await readData(file);
       return withTransaction(pool, async (tx) => {
-        const invoice = await lockInvoice(tx, venueId, id);
-        if (invoice?.status !== 'draft') throw alreadyConfirmed();
+        const invoice = openDraft(await lockInvoice(tx, venueId, id));
         const draft: Invoice = {
           ...invoice,
           content_type: file.type,
@@ -178,6 +192,7 @@ export function createSupplierInvoicesService(deps: SupplierInvoicesDeps) {
           invoice_number: data?.invoice_number ?? null,
           issue_date: data?.issue_date ?? null,
           total_cents: data?.total_cents ?? null,
+          confidence: data?.confidence ?? null,
           lines: (data?.lines ?? []).map((line, position) => ({
             ...line,
             id: randomUUID(),
@@ -201,12 +216,14 @@ export function createSupplierInvoicesService(deps: SupplierInvoicesDeps) {
         invoice_id: id,
         position,
         pack_quantity_milli: line.pack_quantity_milli ?? null,
+        confidence: null,
       }));
       const confirmed = await withTransaction(pool, async (tx) => {
-        const invoice = await lockInvoice(tx, actor.venueId, id);
-        if (!invoice) throw notFound();
-        if (invoice.status === 'confirmed') throw alreadyConfirmed();
+        const invoice = openDraft(await lockInvoice(tx, actor.venueId, id));
         if (invoice.ocr === 'pending') throw new Refusal(409, 'not_read', 'The file was not read yet');
+        if (input.purchase_order_id !== null && !(await orderExists(tx, actor.venueId, input.purchase_order_id))) {
+          throw new Refusal(422, 'unknown_order', 'The linked order does not exist');
+        }
         const next: Invoice = { ...invoice, ...input, lines, status: 'confirmed', confirmed_at: now() };
         await saveInvoice(tx, next);
         for (const { stock_item_id, unit_price_cents, pack_quantity_milli } of lines) {
@@ -224,6 +241,22 @@ export function createSupplierInvoicesService(deps: SupplierInvoicesDeps) {
       });
       if (items.size > 0) await deps.onPricesSaved();
       return withFile(confirmed);
+    },
+
+    /** Rejects an invoice. Its file stays and no price changes. */
+    async reject(actor: Actor, id: string): Promise<InvoiceView> {
+      return withTransaction(pool, async (tx) => {
+        const invoice = openDraft(await lockInvoice(tx, actor.venueId, id));
+        const rejected: Invoice = { ...invoice, status: 'rejected' };
+        await saveInvoice(tx, rejected);
+        await audit(tx, actor, {
+          action: 'procurement.invoice_rejected',
+          entity: 'supplier_invoice',
+          entityId: id,
+          data: { invoice_number: invoice.invoice_number ?? '' },
+        });
+        return withFile(rejected);
+      });
     },
   };
 }

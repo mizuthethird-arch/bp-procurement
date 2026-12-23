@@ -27,12 +27,19 @@ export interface Receipt {
   close: boolean;
 }
 
+export interface Sending {
+  channel: SendChannel;
+  delivery_date?: string | undefined;
+}
+
 export interface PurchaseOrdersDeps {
   pool: DbPool;
   inventory: Pick<InventoryClient, 'stockItems'>;
   sendMessage: (message: SupplierMessage) => Promise<void>;
   now: () => Date;
 }
+
+const madrid = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Madrid' });
 
 const lineView = (line: OrderLineRow) => ({
   id: line.id,
@@ -59,6 +66,7 @@ const viewOf = (order: Order) => ({
   supplier_phone: order.supplier_phone,
   sent_channel: order.sent_channel,
   sent_at: order.sent_at?.toISOString() ?? null,
+  delivery_date: order.delivery_date,
   message_text: orderText(order),
   created_by_name: order.created_by_name,
   created_at: order.created_at.toISOString(),
@@ -130,6 +138,7 @@ export function createPurchaseOrdersService(deps: PurchaseOrdersDeps) {
         supplier_phone: supplier?.phone ?? null,
         sent_channel: null,
         sent_at: null,
+        delivery_date: null,
         created_by_name: actor.name,
         created_at: now(),
         lines,
@@ -140,7 +149,7 @@ export function createPurchaseOrdersService(deps: PurchaseOrdersDeps) {
     },
 
     /** Sends the order. A failure leaves it as it was, and its text can be sent by hand. */
-    async send(actor: Actor, id: string, channel: SendChannel): Promise<OrderView> {
+    async send(actor: Actor, id: string, { channel, delivery_date }: Sending): Promise<OrderView> {
       return withTransaction(pool, async (tx) => {
         const order = await lockOrder(tx, actor.venueId, id);
         if (!order) throw notFound();
@@ -150,7 +159,13 @@ export function createPurchaseOrdersService(deps: PurchaseOrdersDeps) {
           if (!to) throw new Refusal(422, 'no_contact', 'The supplier has no address for this channel');
           await deps.sendMessage({ channel, to, subject: orderSubject(order.number), text: orderText(order) });
         }
-        const sent: Order = { ...order, status: 'sent', sent_channel: channel, sent_at: now() };
+        const sent: Order = {
+          ...order,
+          status: 'sent',
+          sent_channel: channel,
+          sent_at: now(),
+          delivery_date: delivery_date ?? order.delivery_date,
+        };
         await saveOrder(tx, sent);
         await note(tx, actor, 'order_sent', sent, { channel });
         return viewOf(sent);
@@ -171,7 +186,12 @@ export function createPurchaseOrdersService(deps: PurchaseOrdersDeps) {
       });
       const lines = order.lines.map((line) => received(line, receipt));
       const isComplete = receipt.close || lines.every((line) => line.received_milli >= line.quantity_milli);
-      const updated: Order = { ...order, lines, status: isComplete ? 'received' : 'partially_received' };
+      const updated: Order = {
+        ...order,
+        lines,
+        status: isComplete ? 'received' : 'partially_received',
+        delivery_date: madrid.format(now()),
+      };
       await saveOrder(tx, updated);
       await outboxOf(actor.venueId).enqueue(tx, 'goods.received', {
         po_id: order.id,

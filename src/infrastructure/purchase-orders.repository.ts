@@ -18,6 +18,7 @@ export interface OrderRow {
   supplier_phone: string | null;
   sent_channel: SendChannel | null;
   sent_at: Date | null;
+  delivery_date: string | null;
   created_by_name: string;
   created_at: Date;
 }
@@ -39,7 +40,7 @@ export interface OrderLineRow {
 export type Order = OrderRow & { lines: OrderLineRow[] };
 
 const ORDER_COLUMNS = `id, number, status, supplier_id, supplier_name, supplier_email, supplier_phone, sent_channel,
-  sent_at, created_by_name, created_at`;
+  sent_at, delivery_date, created_by_name, created_at`;
 
 /** The next order number of a venue. */
 export async function nextNumber(tx: PoolConnection, venueId: string): Promise<number> {
@@ -67,6 +68,14 @@ async function withLines(db: Db, orders: OrderRow[]): Promise<Order[]> {
   return orders.map((order) => ({ ...order, lines: lines.filter((line) => line.po_id === order.id) }));
 }
 
+export async function orderExists(tx: PoolConnection, venueId: string, id: string): Promise<boolean> {
+  const [rows] = await tx.query<RowDataPacket[]>('SELECT id FROM purchase_orders WHERE venue_id = ? AND id = ?', [
+    venueId,
+    id,
+  ]);
+  return rows.length > 0;
+}
+
 export async function listOrders(pool: DbPool, venueId: string): Promise<Order[]> {
   const [rows] = await pool.query<(RowDataPacket & OrderRow)[]>(
     `SELECT ${ORDER_COLUMNS} FROM purchase_orders WHERE venue_id = ? ORDER BY number DESC LIMIT 100`,
@@ -84,10 +93,9 @@ export async function lockOrder(tx: PoolConnection, venueId: string, id: string)
 }
 
 export async function saveOrder(tx: PoolConnection, order: Order): Promise<void> {
-  await tx.query('UPDATE purchase_orders SET status = ?, sent_channel = ?, sent_at = ? WHERE id = ?', [
-    order.status,
-    order.sent_channel,
-    order.sent_at,
+  const { status, sent_channel, sent_at, delivery_date } = order;
+  await tx.query('UPDATE purchase_orders SET ? WHERE id = ?', [
+    { status, sent_channel, sent_at, delivery_date },
     order.id,
   ]);
   for (const line of order.lines) {
