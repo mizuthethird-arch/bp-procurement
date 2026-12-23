@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { Ocr } from '../ports/invoice-files.js';
 
-const TIMEOUT_MS = 30_000;
+const TIMEOUT_MS = 12_000;
 const cents = z.number().int().min(0).max(1_000_000_000);
 
 const answerSchema = z.object({
