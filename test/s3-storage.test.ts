@@ -36,19 +36,24 @@ describe('S3 storage on a fake S3 server', () => {
 
   it('signs an upload that takes the file and a download that gives it back', async () => {
     const upload = await storage().signUpload('invoices/c/upload', 'application/pdf', BYTES.length, 600);
-    const put = await fetch(upload, { method: 'PUT', headers: { 'content-type': 'application/pdf' }, body: BYTES });
+    const put = await fetch(fake.url + upload, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/pdf' },
+      body: BYTES,
+    });
     expect(put.status).toBe(200);
-    const got = await fetch(await storage().signDownload('invoices/c/upload', 600));
+    const got = await fetch(fake.url + (await storage().signDownload('invoices/c/upload', 600)));
     expect(Buffer.from(await got.arrayBuffer()).equals(BYTES)).toBe(true);
   });
 
-  it('signs for the public address, for 10 minutes, and downloads as an attachment', async () => {
+  it('signs a path without the host, for 10 minutes, and downloads as an attachment', async () => {
     const outside = storage({ publicEndpoint: 'https://media.bp.localhost' });
-    const upload = new URL(await outside.signUpload('invoices/d/upload', 'image/jpeg', 10, 600));
-    expect(upload.origin + upload.pathname).toBe('https://media.bp.localhost/bp-invoices/invoices/d/upload');
+    const signed = await outside.signUpload('invoices/d/upload', 'image/jpeg', 10, 600);
+    expect(signed.startsWith('/bp-invoices/invoices/d/upload?')).toBe(true);
+    const upload = new URL(signed, 'https://panel.test');
     expect(upload.searchParams.get('X-Amz-Expires')).toBe('600');
     expect(upload.searchParams.get('X-Amz-SignedHeaders')).toContain('content-type');
-    const download = new URL(await outside.signDownload('invoices/d/file', 600));
+    const download = new URL(await outside.signDownload('invoices/d/file', 600), 'https://panel.test');
     expect(download.searchParams.get('response-content-disposition')).toBe('attachment');
     expect(download.searchParams.get('X-Amz-Signature')).toMatch(/^[0-9a-f]{64}$/);
   });

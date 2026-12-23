@@ -188,6 +188,15 @@ describe('sending an order', () => {
     expect(messages).toEqual([{ channel, to, subject: 'Pedido n.º 1 de Bar Praza', text: order.message_text }]);
   });
 
+  it('keeps the day the goods are expected, also when it is sent again without one', async () => {
+    const order = await newOrder();
+    expect(order.delivery_date).toBeNull();
+    const first = await post(`/${order.id}/send`, { channel: 'manual', delivery_date: '2026-12-26' });
+    expect(first.body.delivery_date).toBe('2026-12-26');
+    expect((await post(`/${order.id}/send`, { channel: 'manual' })).body.delivery_date).toBe('2026-12-26');
+    expect((await post(`/${order.id}/send`, { channel: 'manual', delivery_date: 'mañana' })).status).toBe(422);
+  });
+
   it('only marks it as sent by hand', async () => {
     expect(await sentOrder()).toMatchObject({ status: 'sent', sent_channel: 'manual' });
     expect(messages).toEqual([]);
@@ -250,6 +259,14 @@ describe('receiving an order', () => {
         ],
       },
     ]);
+  });
+
+  it('takes the Madrid day of the receipt as the delivery', async () => {
+    const order = await sentOrder();
+    const body = { lines: [{ line_id: order.lines[0]?.id, quantity_milli: 1 }] };
+    const late = { now: () => new Date('2026-12-26T23:30:00Z') };
+    const answer = await post(`/${order.id}/receive`, body, { fakes: late });
+    expect(answer.body.delivery_date).toBe('2026-12-27');
   });
 
   it('flags more than ordered and another price for the owner', async () => {

@@ -18,11 +18,18 @@
       "invoice_number": "F-2026-001",
       "issue_date": "2026-11-20",
       "total_cents": 12100,
+      "confidence": {
+        "supplier": 0.98,
+        "invoice_number": 0.97,
+        "issue_date": 0.58,
+        "total_cents": 0.99
+      },
       "lines": [
         {
           "description": "Pulpo",
           "quantity": 2,
-          "unit_price_cents": 5000
+          "unit_price_cents": 5000,
+          "confidence": 0.94
         }
       ]
     }

@@ -17,6 +17,7 @@ import {
   staffHeaders,
   SUPPLIER,
   testApp,
+  VENUE_ID,
   type Fakes,
   type Identity,
 } from './helpers.js';
@@ -27,10 +28,23 @@ const READ: ReadInvoice = {
   invoice_number: 'F-2026-001',
   issue_date: '2026-11-20',
   total_cents: 12100,
-  lines: [{ description: 'Pulpo', quantity_milli: 2000, unit_price_cents: 5000 }],
+  confidence: { supplier_name: 98, invoice_number: 97, issue_date: 58, total_cents: 99 },
+  lines: [{ description: 'Pulpo', quantity_milli: 2000, unit_price_cents: 5000, confidence: 94 }],
 };
-const PULPO_LINE = { ...READ.lines[0], stock_item_id: PULPO.id, pack_quantity_milli: 5_000_000 };
-const CONFIRMED = { ...READ, lines: [PULPO_LINE] };
+const PULPO_LINE = {
+  description: 'Pulpo',
+  quantity_milli: 2000,
+  unit_price_cents: 5000,
+  stock_item_id: PULPO.id,
+  pack_quantity_milli: 5_000_000,
+};
+const CONFIRMED = {
+  supplier_name: 'Proveedor Dev SL',
+  invoice_number: 'F-2026-001',
+  issue_date: '2026-11-20',
+  total_cents: 12100,
+  lines: [PULPO_LINE],
+};
 
 let db: Database;
 let identity: Identity;
@@ -88,7 +102,16 @@ describe('uploading an invoice', () => {
     expect(answer.body.upload_url).toContain(`invoices/${String(answer.body.id)}/upload?expires=600`);
   });
 
+  it('keeps the name and the type of the file', async () => {
+    const { body } = await post('', { content_type: 'image/png', bytes: 10, file_name: 'factura.png' });
+    expect((await get(`/${String(body.id)}`)).body).toMatchObject({
+      file_name: 'factura.png',
+      content_type: 'image/png',
+    });
+  });
+
   it.each([
+    { content_type: 'image/png', bytes: 10, file_name: 'a'.repeat(121) },
     { content_type: 'image/svg+xml', bytes: 10 },
     { content_type: 'application/pdf', bytes: MAX_INVOICE_BYTES + 1 },
     { content_type: 'application/pdf', bytes: 0 },
@@ -122,7 +145,8 @@ describe('reading an invoice', () => {
       status: 'draft',
       ocr: 'done',
       invoice_number: 'F-2026-001',
-      lines: [{ description: 'Pulpo', quantity_milli: 2000, unit_price_cents: 5000, stock_item_id: null }],
+      confidence: READ.confidence,
+      lines: [{ ...READ.lines[0], stock_item_id: null }],
     });
     expect(answer.body.file_url).toContain(`invoices/${id}/file`);
     expect(storage.files.get(`invoices/${id}/file`)?.equals(PDF)).toBe(true);
@@ -151,6 +175,12 @@ describe('reading an invoice', () => {
     const id = await uploaded('application/pdf', PDF);
     const failed = await post(`/${id}/read`, {}, { ocr: { read: () => Promise.reject(new Error('down')) } });
     expect(failed.body).toMatchObject({ ocr: 'failed', supplier_name: null, lines: [] });
+    expect(failed.body.confidence).toEqual({
+      supplier_name: null,
+      invoice_number: null,
+      issue_date: null,
+      total_cents: null,
+    });
     expect((await post(`/${id}/read`)).body).toMatchObject({ ocr: 'done', lines: [{ description: 'Pulpo' }] });
   });
 
@@ -225,6 +255,26 @@ describe('confirming an invoice', () => {
     expect((await post(`/${pending}/confirm`, unknown)).body.error.code).toBe('unknown_item');
   });
 
+  it('links the order the goods came from, only when it exists', async () => {
+    const orderId = randomUUID();
+    await db.pool.query('INSERT INTO purchase_orders SET ?', [
+      {
+        id: orderId,
+        venue_id: VENUE_ID,
+        number: 900,
+        supplier_id: SUPPLIER.id,
+        supplier_name: SUPPLIER.name,
+        created_by_name: 'Uxía Test',
+        created_at: new Date(),
+      },
+    ]);
+    const id = await readInvoice();
+    const unknown = await post(`/${id}/confirm`, { ...CONFIRMED, purchase_order_id: randomUUID() });
+    expect([unknown.status, unknown.body.error.code]).toEqual([422, 'unknown_order']);
+    const answer = await post(`/${id}/confirm`, { ...CONFIRMED, purchase_order_id: orderId });
+    expect(answer.body).toMatchObject({ status: 'confirmed', purchase_order_id: orderId });
+  });
+
   it.each([
     { ...CONFIRMED, issue_date: '2026-02-30' },
     { ...CONFIRMED, lines: [] },
@@ -232,6 +282,35 @@ describe('confirming an invoice', () => {
     { ...CONFIRMED, supplier_name: ' ' },
   ])('refuses the body %#', async (body) => {
     expect((await post(`/${randomUUID()}/confirm`, body)).body.error.code).toBe('validation_error');
+  });
+});
+
+describe('rejecting an invoice', () => {
+  it('keeps it with its file and changes no price', async () => {
+    const id = await readInvoice();
+    const answer = await post(`/${id}/reject`);
+    expectMatchesOpenApi(answer, 'procurement', 'postSupplierInvoicesByIdReject');
+    expect(answer.body).toMatchObject({ status: 'rejected', invoice_number: 'F-2026-001' });
+    expect(answer.body.file_url).toContain(`invoices/${id}/file`);
+    const [prices] = await db.pool.query<RowDataPacket[]>('SELECT stock_item_id FROM supplier_prices');
+    expect(prices).toEqual([]);
+  });
+
+  it('rejects one that could not be read', async () => {
+    const id = await uploaded('application/pdf', PDF);
+    await post(`/${id}/read`, {}, { ocr: { read: () => Promise.reject(new Error('down')) } });
+    expect((await post(`/${id}/reject`)).body).toMatchObject({ status: 'rejected', invoice_number: null });
+  });
+
+  it('decides an invoice once', async () => {
+    const id = await readInvoice();
+    await post(`/${id}/reject`);
+    expect((await post(`/${id}/confirm`, CONFIRMED)).body.error.code).toBe('already_rejected');
+    const confirmed = await readInvoice();
+    await post(`/${confirmed}/confirm`, CONFIRMED);
+    const late = await post(`/${confirmed}/reject`);
+    expect([late.status, late.body.error.code]).toEqual([409, 'already_confirmed']);
+    expect((await post(`/${randomUUID()}/reject`)).status).toBe(404);
   });
 });
 

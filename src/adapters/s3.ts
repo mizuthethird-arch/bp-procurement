@@ -5,7 +5,7 @@ import type { FileStorage } from '../ports/invoice-files.js';
 export interface S3Settings {
   /** Where the service reaches the bucket, for example http://seaweedfs:8333. */
   endpoint: string;
-  /** Where the browser reaches it. The signed URLs are for this address. */
+  /** The address the signed URLs are for. The proxy of the panel serves their path with this host. */
   publicEndpoint: string;
   bucket: string;
   accessKeyId: string;
@@ -22,6 +22,12 @@ const clientFor = (settings: S3Settings, endpoint: string): S3Client =>
     credentials: { accessKeyId: settings.accessKeyId, secretAccessKey: settings.secretAccessKey },
   });
 
+/** The signed URL without its host, so it works on whatever address the panel was opened. */
+const onTheSameHost = (signed: string): string => {
+  const { pathname, search } = new URL(signed);
+  return pathname + search;
+};
+
 /** The invoice files on any S3 API: SeaweedFS in Part 1. */
 export function createS3Storage(settings: S3Settings): FileStorage {
   const inside = clientFor(settings, settings.endpoint);
@@ -29,14 +35,16 @@ export function createS3Storage(settings: S3Settings): FileStorage {
   const { bucket } = settings;
 
   return {
-    signUpload(key, type, bytes, seconds) {
+    async signUpload(key, type, bytes, seconds) {
       const put = new PutObjectCommand({ Bucket: bucket, Key: key, ContentType: type, ContentLength: bytes });
-      return getSignedUrl(outside, put, { expiresIn: seconds, signableHeaders: new Set(['content-type']) });
+      return onTheSameHost(
+        await getSignedUrl(outside, put, { expiresIn: seconds, signableHeaders: new Set(['content-type']) }),
+      );
     },
 
-    signDownload(key, seconds) {
+    async signDownload(key, seconds) {
       const get = new GetObjectCommand({ Bucket: bucket, Key: key, ResponseContentDisposition: 'attachment' });
-      return getSignedUrl(outside, get, { expiresIn: seconds });
+      return onTheSameHost(await getSignedUrl(outside, get, { expiresIn: seconds }));
     },
 
     async read(key) {

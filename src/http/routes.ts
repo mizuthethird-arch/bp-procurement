@@ -25,7 +25,10 @@ const orderSchema = z.strictObject({
     .max(200)
     .refine((lines) => isUnique(lines.map((line) => line.stock_item_id))),
 });
-const sendSchema = z.strictObject({ channel: z.enum(['email', 'whatsapp', 'manual']) });
+const sendSchema = z.strictObject({
+  channel: z.enum(['email', 'whatsapp', 'manual']),
+  delivery_date: z.iso.date().optional(),
+});
 const receiptSchema = z.strictObject({
   lines: z
     .array(z.strictObject({ line_id: z.uuid(), quantity_milli: quantity, price_cents: price.optional() }))
@@ -37,12 +40,14 @@ const receiptSchema = z.strictObject({
 const uploadSchema = z.strictObject({
   content_type: z.enum(INVOICE_TYPES),
   bytes: z.number().int().min(1).max(MAX_INVOICE_BYTES),
+  file_name: z.string().trim().min(1).max(120).optional(),
 });
 const confirmSchema = z.strictObject({
   supplier_name: z.string().trim().min(1).max(120),
   invoice_number: z.string().trim().min(1).max(60),
   issue_date: z.iso.date(),
   total_cents: z.number().int().min(0).max(1_000_000_000),
+  purchase_order_id: z.uuid().nullable().default(null),
   lines: z
     .array(
       z
@@ -125,8 +130,8 @@ export function registerRoutes(app: Express, deps: RouteDeps): void {
   });
 
   app.post('/api/v1/purchase-orders/:id/send', manager, csrf, ordering, async (req, res) => {
-    const { channel } = parsed(sendSchema, req.body);
-    res.json(await orders.send(actorOf(req, res, staffCookie), String(req.params['id']), channel));
+    const body = parsed(sendSchema, req.body);
+    res.json(await orders.send(actorOf(req, res, staffCookie), String(req.params['id']), body));
   });
 
   app.post('/api/v1/purchase-orders/:id/receive', receiver, csrf, ordering, (req, res, next) => {
@@ -144,8 +149,9 @@ export function registerRoutes(app: Express, deps: RouteDeps): void {
   });
 
   app.post('/api/v1/supplier-invoices', manager, csrf, invoicing, async (req, res) => {
-    const { content_type, bytes } = parsed(uploadSchema, req.body);
-    res.status(201).json(await invoices.requestUpload(actorOf(req, res, staffCookie), content_type, bytes));
+    const { content_type, bytes, file_name = null } = parsed(uploadSchema, req.body);
+    const actor = actorOf(req, res, staffCookie);
+    res.status(201).json(await invoices.requestUpload(actor, content_type, bytes, file_name));
   });
 
   app.get('/api/v1/supplier-invoices/:id', manager, async (req, res) => {
@@ -159,6 +165,10 @@ export function registerRoutes(app: Express, deps: RouteDeps): void {
   app.post('/api/v1/supplier-invoices/:id/confirm', manager, csrf, invoicing, async (req, res) => {
     const body = parsed(confirmSchema, req.body);
     res.json(await invoices.confirm(actorOf(req, res, staffCookie), String(req.params['id']), body));
+  });
+
+  app.post('/api/v1/supplier-invoices/:id/reject', manager, csrf, invoicing, async (req, res) => {
+    res.json(await invoices.reject(actorOf(req, res, staffCookie), String(req.params['id'])));
   });
 
   app.use(answerRefusals);

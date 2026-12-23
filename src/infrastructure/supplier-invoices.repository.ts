@@ -2,18 +2,22 @@ import type { DbPool } from '@barpraza/service-kit';
 import type { RowDataPacket } from 'mysql2';
 import type { PoolConnection } from 'mysql2/promise';
 import type { InvoiceType } from '../domain/invoice-file.js';
+import type { InvoiceConfidence } from '../ports/invoice-files.js';
 
 type Db = DbPool | PoolConnection;
 
 export interface InvoiceRow {
   id: string;
-  status: 'draft' | 'confirmed';
+  status: 'draft' | 'confirmed' | 'rejected';
   ocr: 'pending' | 'done' | 'failed';
   content_type: InvoiceType;
+  file_name: string | null;
   supplier_name: string | null;
   invoice_number: string | null;
   issue_date: string | null;
   total_cents: number | null;
+  confidence: InvoiceConfidence | null;
+  purchase_order_id: string | null;
   created_by_name: string;
   created_at: Date;
   confirmed_at: Date | null;
@@ -28,12 +32,13 @@ export interface InvoiceLineRow {
   quantity_milli: number;
   unit_price_cents: number;
   pack_quantity_milli: number | null;
+  confidence: number | null;
 }
 
 export type Invoice = InvoiceRow & { lines: InvoiceLineRow[] };
 
-const COLUMNS = `id, status, ocr, content_type, supplier_name, invoice_number, issue_date, total_cents, created_by_name,
-  created_at, confirmed_at`;
+const COLUMNS = `id, status, ocr, content_type, file_name, supplier_name, invoice_number, issue_date, total_cents, confidence,
+  purchase_order_id, created_by_name, created_at, confirmed_at`;
 
 export async function insertInvoice(pool: DbPool, venueId: string, invoice: InvoiceRow): Promise<void> {
   await pool.query('INSERT INTO supplier_invoices SET ?', [{ ...invoice, venue_id: venueId }]);
@@ -42,7 +47,8 @@ export async function insertInvoice(pool: DbPool, venueId: string, invoice: Invo
 async function withLines(db: Db, invoices: InvoiceRow[]): Promise<Invoice[]> {
   if (invoices.length === 0) return [];
   const [lines] = await db.query<(RowDataPacket & InvoiceLineRow)[]>(
-    `SELECT id, invoice_id, position, description, stock_item_id, quantity_milli, unit_price_cents, pack_quantity_milli
+    `SELECT id, invoice_id, position, description, stock_item_id, quantity_milli, unit_price_cents, pack_quantity_milli,
+            confidence
        FROM supplier_invoice_lines WHERE invoice_id IN (?) ORDER BY position`,
     [invoices.map((invoice) => invoice.id)],
   );
@@ -72,7 +78,8 @@ export const lockInvoice = (tx: PoolConnection, venueId: string, id: string): Pr
 
 /** Saves the invoice and replaces its lines. */
 export async function saveInvoice(tx: PoolConnection, { lines, ...invoice }: Invoice): Promise<void> {
-  await tx.query('UPDATE supplier_invoices SET ? WHERE id = ?', [invoice, invoice.id]);
+  const confidence = invoice.confidence && JSON.stringify(invoice.confidence);
+  await tx.query('UPDATE supplier_invoices SET ? WHERE id = ?', [{ ...invoice, confidence }, invoice.id]);
   await tx.query('DELETE FROM supplier_invoice_lines WHERE invoice_id = ?', [invoice.id]);
   for (const line of lines) await tx.query('INSERT INTO supplier_invoice_lines SET ?', [line]);
 }
