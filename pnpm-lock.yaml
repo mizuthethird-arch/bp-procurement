@@ -361,7 +361,7 @@ packages:
     resolution: {integrity: sha512-wMue2Sy4GAVTk6Ic4tJVcnfdau+gx2EnG7S+uAEe+TWJFqE4YoWN4/H8MSLj4eYJKxGg26lZwboEniNiNwZQ6Q==}
 
   '@barpraza/contracts@0.77.0':
-    resolution: {integrity: sha512-P/BmLHz9rW8ny+Wfqzz9HL05M+cV4e2RFgzGVAf5LAkbYbj5KzzdQMmMqaGOTnHyn7G0Y5SyBj/omE52FwEuMw==}
+    resolution: {integrity: sha512-V/F3scJmQEUZqpTwKGcQRWvfkTv2BuVSDfJUSONt7cyCAxsWfAvzhlMSrPRc9b2S6ArETXDsswvv4AHOPFE7RQ==}
 
   '@barpraza/service-kit@0.12.0':
     resolution: {integrity: sha512-Mm/Km2pyhqTUmRGFX6CXleVC/G26JaXiJ+J/lrxsoWTubB0Mn/l6+GyyYQweT2otAcYXHbg88hk/HD4S26LCIA==}
