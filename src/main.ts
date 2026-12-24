@@ -54,7 +54,7 @@ const costs = createCostsService({
 
 const consumer = await startMenuChangesConsumer({
   broker,
-  pool,
+  db: config,
   costs,
   isEnabled,
   onError: (error) => logger.error({ err: error }, 'event consumer failed'),
